@@ -3,17 +3,18 @@
 import React, { createContext, useContext, useEffect, useState, useCallback } from 'react';
 import { AdminConfig, Category, Seminar, ToastMessage } from '@/types';
 import {
-  loadAdminAuthState,
-  loadStoredAdminConfig,
-  loadStoredCategories,
-  loadStoredSeminars,
-  resetToDefaultData,
-  saveAdminAuthState,
-  saveStoredAdminConfig,
-  saveStoredCategories,
-  saveStoredSeminars,
-} from '@/lib/storage';
-import { INITIAL_ADMIN_CONFIG, INITIAL_CATEGORIES, getInitialSeminars } from '@/lib/initialData';
+  getCategoriesFromDB,
+  getSeminarsFromDB,
+  createSeminarInDB,
+  updateSeminarInDB,
+  deleteSeminarFromDB,
+  createCategoryInDB,
+  updateCategoryInDB,
+  deleteCategoryFromDB,
+  DEFAULT_INITIAL_CATEGORIES,
+} from '@/lib/supabaseService';
+import { INITIAL_ADMIN_CONFIG } from '@/lib/initialData';
+import { supabase } from '@/lib/supabase';
 
 interface SeminarContextType {
   seminars: Seminar[];
@@ -24,23 +25,24 @@ interface SeminarContextType {
   selectedSeminarForDetail: Seminar | null;
   toasts: ToastMessage[];
   isLoaded: boolean;
+  isLoading: boolean;
   
   // セミナー操作
-  addSeminar: (data: Omit<Seminar, 'id' | 'createdAt' | 'updatedAt'>) => Seminar;
-  updateSeminar: (id: string, updates: Partial<Seminar>) => void;
-  quickUpdateArchive: (id: string, archiveUrl?: string, archivePasscode?: string, materialsUrl?: string, notes?: string) => void;
-  deleteSeminar: (id: string) => void;
+  addSeminar: (data: Omit<Seminar, 'id' | 'createdAt' | 'updatedAt'>) => Promise<Seminar | null>;
+  updateSeminar: (id: string, updates: Partial<Seminar>) => Promise<void>;
+  quickUpdateArchive: (id: string, archiveUrl?: string, archivePasscode?: string, materialsUrl?: string, notes?: string) => Promise<void>;
+  deleteSeminar: (id: string) => Promise<void>;
+  refetchSeminars: () => Promise<void>;
   
   // カテゴリー操作
-  addCategory: (name: string, color?: string) => Category;
-  updateCategory: (id: string, name: string, color?: string) => void;
-  deleteCategory: (id: string) => { success: boolean; error?: string };
+  addCategory: (name: string) => Promise<Category | null>;
+  updateCategory: (id: string, name: string) => Promise<void>;
+  deleteCategory: (id: string) => Promise<{ success: boolean; error?: string }>;
   
   // 認証 & 設定
   loginAdmin: (password: string) => boolean;
   logoutAdmin: () => void;
   updateAdminConfig: (config: Partial<AdminConfig>) => void;
-  resetAllData: () => void;
   
   // フィルター & モーダル状態
   setActiveFilterCategoryId: (id: string | 'all') => void;
@@ -54,8 +56,6 @@ interface SeminarContextType {
 
 const SeminarContext = createContext<SeminarContextType | undefined>(undefined);
 
-const CATEGORY_COLORS = ['rose', 'lavender', 'mint', 'sky', 'amber', 'emerald', 'indigo', 'pink'];
-
 export const SeminarProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [seminars, setSeminars] = useState<Seminar[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
@@ -65,20 +65,7 @@ export const SeminarProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [selectedSeminarForDetail, setSelectedSeminarForDetail] = useState<Seminar | null>(null);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [isLoaded, setIsLoaded] = useState<boolean>(false);
-
-  // 初期データロード
-  useEffect(() => {
-    const loadedSeminars = loadStoredSeminars();
-    const loadedCategories = loadStoredCategories();
-    const loadedConfig = loadStoredAdminConfig();
-    const loadedAuth = loadAdminAuthState();
-
-    setSeminars(loadedSeminars.length > 0 ? loadedSeminars : getInitialSeminars());
-    setCategories(loadedCategories.length > 0 ? loadedCategories : INITIAL_CATEGORIES);
-    setAdminConfig(loadedConfig);
-    setIsAdminLoggedIn(loadedAuth);
-    setIsLoaded(true);
-  }, []);
+  const [isLoading, setIsLoading] = useState<boolean>(false);
 
   const showToast = useCallback((message: string, type: 'success' | 'info' | 'warning' | 'error' = 'success') => {
     const id = `toast-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`;
@@ -112,163 +99,236 @@ export const SeminarProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
   }, [showToast]);
 
-  const addSeminar = useCallback((data: Omit<Seminar, 'id' | 'createdAt' | 'updatedAt'>): Seminar => {
-    const nowIso = new Date().toISOString();
-    const newSeminar: Seminar = {
-      ...data,
-      id: `sem-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
-      createdAt: nowIso,
-      updatedAt: nowIso,
-    };
-
-    setSeminars((prev) => {
-      const updated = [newSeminar, ...prev];
-      saveStoredSeminars(updated);
-      return updated;
-    });
-
-    showToast('セミナーを登録しました', 'success');
-    return newSeminar;
+  // データ初期ロード (Supabaseから取得)
+  const loadData = useCallback(async () => {
+    setIsLoading(true);
+    try {
+      const [cats, sems] = await Promise.all([
+        getCategoriesFromDB(),
+        getSeminarsFromDB(),
+      ]);
+      setCategories(cats);
+      setSeminars(sems);
+    } catch (err) {
+      console.error('Failed to load data from Supabase:', err);
+      showToast('クラウドデータベースからのデータ読み込みに失敗しました', 'error');
+    } finally {
+      setIsLoaded(true);
+      setIsLoading(false);
+    }
   }, [showToast]);
 
-  const updateSeminar = useCallback((id: string, updates: Partial<Seminar>) => {
-    setSeminars((prev) => {
-      const updated = prev.map((s) => {
-        if (s.id === id) {
-          const mod = {
-            ...s,
-            ...updates,
-            updatedAt: new Date().toISOString(),
-          };
-          if (selectedSeminarForDetail && selectedSeminarForDetail.id === id) {
-            setSelectedSeminarForDetail(mod);
-          }
-          return mod;
+  useEffect(() => {
+    loadData();
+
+    // 簡易セッション確認
+    try {
+      const auth = sessionStorage.getItem('manabiba_admin_auth');
+      if (auth === 'true') {
+        setIsAdminLoggedIn(true);
+      }
+    } catch {}
+
+    // Supabase リアルタイム購読
+    const channel = supabase
+      .channel('schema-db-changes')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'seminars' },
+        async () => {
+          const freshSeminars = await getSeminarsFromDB();
+          setSeminars(freshSeminars);
         }
-        return s;
-      });
-      saveStoredSeminars(updated);
-      return updated;
-    });
-    showToast('セミナー情報を更新しました', 'success');
-  }, [selectedSeminarForDetail, showToast]);
-
-  const quickUpdateArchive = useCallback((
-    id: string,
-    archiveUrl?: string,
-    archivePasscode?: string,
-    materialsUrl?: string,
-    notes?: string
-  ) => {
-    setSeminars((prev) => {
-      const updated = prev.map((s) => {
-        if (s.id === id) {
-          const mod: Seminar = {
-            ...s,
-            archiveUrl: archiveUrl !== undefined ? archiveUrl : s.archiveUrl,
-            archivePasscode: archivePasscode !== undefined ? archivePasscode : s.archivePasscode,
-            materialsUrl: materialsUrl !== undefined ? materialsUrl : s.materialsUrl,
-            notes: notes !== undefined ? notes : s.notes,
-            updatedAt: new Date().toISOString(),
-          };
-          return mod;
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'categories' },
+        async () => {
+          const freshCategories = await getCategoriesFromDB();
+          setCategories(freshCategories);
         }
-        return s;
-      });
-      saveStoredSeminars(updated);
-      return updated;
-    });
-    showToast('アーカイブ・資料情報を即時保存しました 💾', 'success');
-  }, [showToast]);
+      )
+      .subscribe();
 
-  const deleteSeminar = useCallback((id: string) => {
-    setSeminars((prev) => {
-      const updated = prev.filter((s) => s.id !== id);
-      saveStoredSeminars(updated);
-      return updated;
-    });
-    if (selectedSeminarForDetail?.id === id) {
-      setSelectedSeminarForDetail(null);
-    }
-    showToast('セミナーを削除しました', 'info');
-  }, [selectedSeminarForDetail, showToast]);
-
-  const addCategory = useCallback((name: string, color?: string): Category => {
-    const defaultColor = color || CATEGORY_COLORS[categories.length % CATEGORY_COLORS.length];
-    const newCategory: Category = {
-      id: `cat-${Date.now()}`,
-      name: name.trim(),
-      color: defaultColor,
-      sortOrder: categories.length + 1,
+    return () => {
+      supabase.removeChannel(channel);
     };
-    const updated = [...categories, newCategory];
-    setCategories(updated);
-    saveStoredCategories(updated);
-    showToast(`カテゴリー「${name}」を追加しました`, 'success');
-    return newCategory;
-  }, [categories, showToast]);
+  }, [loadData]);
 
-  const updateCategory = useCallback((id: string, name: string, color?: string) => {
-    const updated = categories.map((c) =>
-      c.id === id ? { ...c, name: name.trim(), color: color || c.color } : c
-    );
-    setCategories(updated);
-    saveStoredCategories(updated);
-    showToast('カテゴリーを更新しました', 'success');
-  }, [categories, showToast]);
+  const refetchSeminars = useCallback(async () => {
+    const fresh = await getSeminarsFromDB();
+    setSeminars(fresh);
+  }, []);
 
-  const deleteCategory = useCallback((id: string): { success: boolean; error?: string } => {
-    const isUsed = seminars.some((s) => s.categoryId === id);
-    if (isUsed) {
-      const errorMsg = 'このカテゴリーを使用しているセミナーが存在するため削除できません。';
-      showToast(errorMsg, 'error');
-      return { success: false, error: errorMsg };
-    }
-    const updated = categories.filter((c) => c.id !== id);
-    setCategories(updated);
-    saveStoredCategories(updated);
-    if (activeFilterCategoryId === id) {
-      setActiveFilterCategoryId('all');
-    }
-    showToast('カテゴリーを削除しました', 'info');
-    return { success: true };
-  }, [seminars, categories, activeFilterCategoryId, showToast]);
+  const addSeminar = useCallback(
+    async (data: Omit<Seminar, 'id' | 'createdAt' | 'updatedAt'>): Promise<Seminar | null> => {
+      try {
+        const created = await createSeminarInDB(data);
+        setSeminars((prev) => [created, ...prev.filter((s) => s.id !== created.id)]);
+        showToast('セミナーを登録しました（Supabaseに保存）', 'success');
+        return created;
+      } catch (err) {
+        console.error('Failed to add seminar:', err);
+        showToast('セミナー登録に失敗しました', 'error');
+        return null;
+      }
+    },
+    [showToast]
+  );
 
-  const loginAdmin = useCallback((password: string): boolean => {
-    if (password === adminConfig.adminPasswordHash) {
-      setIsAdminLoggedIn(true);
-      saveAdminAuthState(true);
-      showToast('管理者としてログインしました', 'success');
-      return true;
-    }
-    showToast('パスワードが正しくありません', 'error');
-    return false;
-  }, [adminConfig.adminPasswordHash, showToast]);
+  const updateSeminar = useCallback(
+    async (id: string, updates: Partial<Seminar>) => {
+      try {
+        const updated = await updateSeminarInDB(id, updates);
+        setSeminars((prev) =>
+          prev.map((s) => (s.id === id ? updated : s))
+        );
+        if (selectedSeminarForDetail && selectedSeminarForDetail.id === id) {
+          setSelectedSeminarForDetail(updated);
+        }
+        showToast('セミナー情報を更新しました', 'success');
+      } catch (err) {
+        console.error('Failed to update seminar:', err);
+        showToast('セミナー更新に失敗しました', 'error');
+      }
+    },
+    [selectedSeminarForDetail, showToast]
+  );
+
+  const quickUpdateArchive = useCallback(
+    async (
+      id: string,
+      archiveUrl?: string,
+      archivePasscode?: string,
+      materialsUrl?: string,
+      notes?: string
+    ) => {
+      try {
+        const updated = await updateSeminarInDB(id, {
+          archiveUrl,
+          archivePasscode,
+          materialsUrl,
+          notes,
+        });
+        setSeminars((prev) =>
+          prev.map((s) => (s.id === id ? updated : s))
+        );
+        showToast('アーカイブ・資料情報を即時保存しました 💾', 'success');
+      } catch (err) {
+        console.error('Failed to quick update archive:', err);
+        showToast('アーカイブ情報の保存に失敗しました', 'error');
+      }
+    },
+    [showToast]
+  );
+
+  const deleteSeminar = useCallback(
+    async (id: string) => {
+      try {
+        await deleteSeminarFromDB(id);
+        setSeminars((prev) => prev.filter((s) => s.id !== id));
+        if (selectedSeminarForDetail?.id === id) {
+          setSelectedSeminarForDetail(null);
+        }
+        showToast('セミナーを削除しました', 'info');
+      } catch (err) {
+        console.error('Failed to delete seminar:', err);
+        showToast('セミナー削除に失敗しました', 'error');
+      }
+    },
+    [selectedSeminarForDetail, showToast]
+  );
+
+  const addCategory = useCallback(
+    async (name: string): Promise<Category | null> => {
+      try {
+        const created = await createCategoryInDB(name, categories.length + 1);
+        if (created) {
+          setCategories((prev) => [...prev, created]);
+          showToast(`カテゴリー「${name}」を追加しました`, 'success');
+        }
+        return created;
+      } catch (err) {
+        console.error('Failed to add category:', err);
+        showToast('カテゴリー追加に失敗しました', 'error');
+        return null;
+      }
+    },
+    [categories.length, showToast]
+  );
+
+  const updateCategory = useCallback(
+    async (id: string, name: string) => {
+      try {
+        await updateCategoryInDB(id, name);
+        setCategories((prev) =>
+          prev.map((c) => (c.id === id ? { ...c, name: name.trim() } : c))
+        );
+        showToast('カテゴリーを更新しました', 'success');
+      } catch (err) {
+        console.error('Failed to update category:', err);
+        showToast('カテゴリー更新に失敗しました', 'error');
+      }
+    },
+    [showToast]
+  );
+
+  const deleteCategory = useCallback(
+    async (id: string): Promise<{ success: boolean; error?: string }> => {
+      const isUsed = seminars.some((s) => s.categoryId === id);
+      if (isUsed) {
+        const errorMsg = 'このカテゴリーを使用しているセミナーが存在するため削除できません。';
+        showToast(errorMsg, 'error');
+        return { success: false, error: errorMsg };
+      }
+      try {
+        await deleteCategoryFromDB(id);
+        setCategories((prev) => prev.filter((c) => c.id !== id));
+        if (activeFilterCategoryId === id) {
+          setActiveFilterCategoryId('all');
+        }
+        showToast('カテゴリーを削除しました', 'info');
+        return { success: true };
+      } catch (err) {
+        console.error('Failed to delete category:', err);
+        showToast('カテゴリー削除に失敗しました', 'error');
+        return { success: false, error: '削除に失敗しました' };
+      }
+    },
+    [seminars, activeFilterCategoryId, showToast]
+  );
+
+  const loginAdmin = useCallback(
+    (password: string): boolean => {
+      if (password === adminConfig.adminPasswordHash) {
+        setIsAdminLoggedIn(true);
+        try {
+          sessionStorage.setItem('manabiba_admin_auth', 'true');
+        } catch {}
+        showToast('管理者としてログインしました', 'success');
+        return true;
+      }
+      showToast('パスワードが正しくありません', 'error');
+      return false;
+    },
+    [adminConfig.adminPasswordHash, showToast]
+  );
 
   const logoutAdmin = useCallback(() => {
     setIsAdminLoggedIn(false);
-    saveAdminAuthState(false);
+    try {
+      sessionStorage.removeItem('manabiba_admin_auth');
+    } catch {}
     showToast('管理者からログアウトしました', 'info');
   }, [showToast]);
 
-  const updateAdminConfig = useCallback((updates: Partial<AdminConfig>) => {
-    setAdminConfig((prev) => {
-      const updated = { ...prev, ...updates };
-      saveStoredAdminConfig(updated);
-      return updated;
-    });
-    showToast('サイト設定を更新しました', 'success');
-  }, [showToast]);
-
-  const resetAllData = useCallback(() => {
-    const result = resetToDefaultData();
-    setSeminars(result.seminars);
-    setCategories(result.categories);
-    setAdminConfig(result.adminConfig);
-    setActiveFilterCategoryId('all');
-    setSelectedSeminarForDetail(null);
-    showToast('サンプル初期データを復元しました', 'success');
-  }, [showToast]);
+  const updateAdminConfig = useCallback(
+    (updates: Partial<AdminConfig>) => {
+      setAdminConfig((prev) => ({ ...prev, ...updates }));
+      showToast('サイト設定を更新しました', 'success');
+    },
+    [showToast]
+  );
 
   const openSeminarDetail = useCallback((seminar: Seminar | null) => {
     setSelectedSeminarForDetail(seminar);
@@ -285,17 +345,18 @@ export const SeminarProvider: React.FC<{ children: React.ReactNode }> = ({ child
         selectedSeminarForDetail,
         toasts,
         isLoaded,
+        isLoading,
         addSeminar,
         updateSeminar,
         quickUpdateArchive,
         deleteSeminar,
+        refetchSeminars,
         addCategory,
         updateCategory,
         deleteCategory,
         loginAdmin,
         logoutAdmin,
         updateAdminConfig,
-        resetAllData,
         setActiveFilterCategoryId,
         openSeminarDetail,
         showToast,

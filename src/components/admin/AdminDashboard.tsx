@@ -40,7 +40,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackToPublic }
     adminConfig,
     updateAdminConfig,
     logoutAdmin,
-    resetAllData,
+    refetchSeminars,
   } = useSeminar();
 
   // モーダル管理状態
@@ -273,16 +273,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackToPublic }
           <div className="pt-4 border-t border-gray-100 flex items-center justify-between">
             <button
               type="button"
-              onClick={() => {
-                if (confirm('データをまっさらに初期化しますか？')) {
-                  resetAllData();
-                  setIsConfigModalOpen(false);
-                }
+              onClick={async () => {
+                await refetchSeminars();
+                setIsConfigModalOpen(false);
               }}
               className="text-xs text-rose-600 hover:text-rose-800 flex items-center gap-1 font-medium"
             >
               <RefreshCw className="w-3.5 h-3.5" />
-              <span>データを初期化</span>
+              <span>最新データを再取得</span>
             </button>
 
             <div className="flex items-center gap-2">

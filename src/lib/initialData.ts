@@ -1,11 +1,11 @@
 import { Category, Seminar, AdminConfig } from '@/types';
 
 export const INITIAL_CATEGORIES: Category[] = [
-  { id: 'cat-1', name: 'プロンプト講座', color: 'rose', sortOrder: 1 },
-  { id: 'cat-2', name: 'AIツール実践', color: 'lavender', sortOrder: 2 },
-  { id: 'cat-3', name: '福祉DX実践', color: 'mint', sortOrder: 3 },
-  { id: 'cat-4', name: '教育・現場AI活用', color: 'sky', sortOrder: 4 },
-  { id: 'cat-5', name: '初心者質問・相談会', color: 'amber', sortOrder: 5 },
+  { id: 'cat_prompt', name: 'プロンプト講座', sortOrder: 1 },
+  { id: 'cat_aitool', name: 'AIツール講座', sortOrder: 2 },
+  { id: 'cat_hp', name: 'ホームページ作成講座', sortOrder: 3 },
+  { id: 'cat_manga', name: '漫画講座', sortOrder: 4 },
+  { id: 'cat_other', name: 'その他', sortOrder: 5 },
 ];
 
 export const INITIAL_ADMIN_CONFIG: AdminConfig = {
@@ -19,6 +19,5 @@ export const INITIAL_ADMIN_CONFIG: AdminConfig = {
 };
 
 export function getInitialSeminars(): Seminar[] {
-  // サンプルデータは削除し、初期状態は空配列
   return [];
 }
