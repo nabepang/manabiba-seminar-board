@@ -1,20 +1,19 @@
 'use client';
 
-import React, { createContext, useContext, useEffect, useState, useCallback } from 'react';
+import React, { createContext, useContext, useEffect, useState, useCallback, useRef } from 'react';
 import { AdminConfig, Category, Seminar, ToastMessage } from '@/types';
 import {
-  getCategoriesFromDB,
-  getSeminarsFromDB,
-  createSeminarInDB,
-  updateSeminarInDB,
-  deleteSeminarFromDB,
-  createCategoryInDB,
-  updateCategoryInDB,
-  deleteCategoryFromDB,
-  DEFAULT_INITIAL_CATEGORIES,
-} from '@/lib/supabaseService';
+  fetchBoardData,
+  createSeminarInSheet,
+  updateSeminarInSheet,
+  deleteSeminarFromSheet,
+  createCategoryInSheet,
+  updateCategoryInSheet,
+  deleteCategoryFromSheet,
+  verifyAdminPasswordSync,
+  UnauthorizedError,
+} from '@/lib/sheetsService';
 import { INITIAL_ADMIN_CONFIG } from '@/lib/initialData';
-import { supabase } from '@/lib/supabase';
 
 interface SeminarContextType {
   seminars: Seminar[];
@@ -54,6 +53,8 @@ interface SeminarContextType {
   copyToClipboard: (text: string, label?: string) => Promise<boolean>;
 }
 
+const ADMIN_SESSION_KEY = 'manabiba_admin_password';
+
 const SeminarContext = createContext<SeminarContextType | undefined>(undefined);
 
 export const SeminarProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -66,6 +67,8 @@ export const SeminarProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [isLoaded, setIsLoaded] = useState<boolean>(false);
   const [isLoading, setIsLoading] = useState<boolean>(false);
+
+  const adminPasswordRef = useRef<string>('');
 
   const showToast = useCallback((message: string, type: 'success' | 'info' | 'warning' | 'error' = 'success') => {
     const id = `toast-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`;
@@ -99,19 +102,29 @@ export const SeminarProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
   }, [showToast]);
 
-  // データ初期ロード (Supabaseから取得)
+  const handleAuthError = useCallback((err: unknown): boolean => {
+    if (err instanceof UnauthorizedError) {
+      adminPasswordRef.current = '';
+      setIsAdminLoggedIn(false);
+      try {
+        sessionStorage.removeItem(ADMIN_SESSION_KEY);
+      } catch {}
+      showToast('管理者認証に失敗しました。再度ログインしてください。', 'error');
+      return true;
+    }
+    return false;
+  }, [showToast]);
+
+  // データ初期ロード (Googleスプレッドシート / Apps Script経由)
   const loadData = useCallback(async () => {
     setIsLoading(true);
     try {
-      const [cats, sems] = await Promise.all([
-        getCategoriesFromDB(),
-        getSeminarsFromDB(),
-      ]);
+      const { categories: cats, seminars: sems } = await fetchBoardData();
       setCategories(cats);
       setSeminars(sems);
     } catch (err) {
-      console.error('Failed to load data from Supabase:', err);
-      showToast('クラウドデータベースからのデータ読み込みに失敗しました', 'error');
+      console.error('Failed to load data from Google Sheets:', err);
+      showToast('スプレッドシートからのデータ読み込みに失敗しました', 'error');
     } finally {
       setIsLoaded(true);
       setIsLoading(false);
@@ -123,63 +136,50 @@ export const SeminarProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     // 簡易セッション確認
     try {
-      const auth = sessionStorage.getItem('manabiba_admin_auth');
-      if (auth === 'true') {
+      const savedPassword = sessionStorage.getItem(ADMIN_SESSION_KEY);
+      if (savedPassword) {
+        adminPasswordRef.current = savedPassword;
         setIsAdminLoggedIn(true);
       }
     } catch {}
-
-    // Supabase リアルタイム購読
-    const channel = supabase
-      .channel('schema-db-changes')
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'seminars' },
-        async () => {
-          const freshSeminars = await getSeminarsFromDB();
-          setSeminars(freshSeminars);
-        }
-      )
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'categories' },
-        async () => {
-          const freshCategories = await getCategoriesFromDB();
-          setCategories(freshCategories);
-        }
-      )
-      .subscribe();
-
-    return () => {
-      supabase.removeChannel(channel);
-    };
   }, [loadData]);
 
   const refetchSeminars = useCallback(async () => {
-    const fresh = await getSeminarsFromDB();
-    setSeminars(fresh);
-  }, []);
+    setIsLoading(true);
+    try {
+      const { categories: cats, seminars: sems } = await fetchBoardData();
+      setCategories(cats);
+      setSeminars(sems);
+    } catch (err) {
+      console.error('Failed to refresh data:', err);
+      showToast('最新データの再取得に失敗しました', 'error');
+    } finally {
+      setIsLoading(false);
+    }
+  }, [showToast]);
 
   const addSeminar = useCallback(
     async (data: Omit<Seminar, 'id' | 'createdAt' | 'updatedAt'>): Promise<Seminar | null> => {
       try {
-        const created = await createSeminarInDB(data);
+        const created = await createSeminarInSheet(data, adminPasswordRef.current);
         setSeminars((prev) => [created, ...prev.filter((s) => s.id !== created.id)]);
-        showToast('セミナーを登録しました（Supabaseに保存）', 'success');
+        showToast('セミナーを登録しました（スプレッドシートに保存）', 'success');
         return created;
       } catch (err) {
         console.error('Failed to add seminar:', err);
-        showToast('セミナー登録に失敗しました', 'error');
+        if (!handleAuthError(err)) {
+          showToast('セミナー登録に失敗しました', 'error');
+        }
         return null;
       }
     },
-    [showToast]
+    [handleAuthError, showToast]
   );
 
   const updateSeminar = useCallback(
     async (id: string, updates: Partial<Seminar>) => {
       try {
-        const updated = await updateSeminarInDB(id, updates);
+        const updated = await updateSeminarInSheet(id, updates, adminPasswordRef.current);
         setSeminars((prev) =>
           prev.map((s) => (s.id === id ? updated : s))
         );
@@ -189,10 +189,12 @@ export const SeminarProvider: React.FC<{ children: React.ReactNode }> = ({ child
         showToast('セミナー情報を更新しました', 'success');
       } catch (err) {
         console.error('Failed to update seminar:', err);
-        showToast('セミナー更新に失敗しました', 'error');
+        if (!handleAuthError(err)) {
+          showToast('セミナー更新に失敗しました', 'error');
+        }
       }
     },
-    [selectedSeminarForDetail, showToast]
+    [selectedSeminarForDetail, handleAuthError, showToast]
   );
 
   const quickUpdateArchive = useCallback(
@@ -204,28 +206,37 @@ export const SeminarProvider: React.FC<{ children: React.ReactNode }> = ({ child
       notes?: string
     ) => {
       try {
-        const updated = await updateSeminarInDB(id, {
-          archiveUrl,
-          archivePasscode,
-          materialsUrl,
-          notes,
-        });
+        const updated = await updateSeminarInSheet(
+          id,
+          {
+            archiveUrl,
+            archivePasscode,
+            materialsUrl,
+            notes,
+          },
+          adminPasswordRef.current
+        );
         setSeminars((prev) =>
           prev.map((s) => (s.id === id ? updated : s))
         );
+        if (selectedSeminarForDetail && selectedSeminarForDetail.id === id) {
+          setSelectedSeminarForDetail(updated);
+        }
         showToast('アーカイブ・資料情報を即時保存しました 💾', 'success');
       } catch (err) {
         console.error('Failed to quick update archive:', err);
-        showToast('アーカイブ情報の保存に失敗しました', 'error');
+        if (!handleAuthError(err)) {
+          showToast('アーカイブ情報の保存に失敗しました', 'error');
+        }
       }
     },
-    [showToast]
+    [selectedSeminarForDetail, handleAuthError, showToast]
   );
 
   const deleteSeminar = useCallback(
     async (id: string) => {
       try {
-        await deleteSeminarFromDB(id);
+        await deleteSeminarFromSheet(id, adminPasswordRef.current);
         setSeminars((prev) => prev.filter((s) => s.id !== id));
         if (selectedSeminarForDetail?.id === id) {
           setSelectedSeminarForDetail(null);
@@ -233,44 +244,49 @@ export const SeminarProvider: React.FC<{ children: React.ReactNode }> = ({ child
         showToast('セミナーを削除しました', 'info');
       } catch (err) {
         console.error('Failed to delete seminar:', err);
-        showToast('セミナー削除に失敗しました', 'error');
+        if (!handleAuthError(err)) {
+          showToast('セミナー削除に失敗しました', 'error');
+        }
       }
     },
-    [selectedSeminarForDetail, showToast]
+    [selectedSeminarForDetail, handleAuthError, showToast]
   );
 
   const addCategory = useCallback(
     async (name: string): Promise<Category | null> => {
       try {
-        const created = await createCategoryInDB(name, categories.length + 1);
-        if (created) {
-          setCategories((prev) => [...prev, created]);
-          showToast(`カテゴリー「${name}」を追加しました`, 'success');
-        }
+        const maxSortOrder = categories.reduce((max, c) => Math.max(max, c.sortOrder || 0), 0);
+        const created = await createCategoryInSheet(name, maxSortOrder + 1, adminPasswordRef.current);
+        setCategories((prev) => [...prev, created]);
+        showToast(`カテゴリー「${name}」を追加しました`, 'success');
         return created;
       } catch (err) {
         console.error('Failed to add category:', err);
-        showToast('カテゴリー追加に失敗しました', 'error');
+        if (!handleAuthError(err)) {
+          showToast('カテゴリー追加に失敗しました', 'error');
+        }
         return null;
       }
     },
-    [categories.length, showToast]
+    [categories, handleAuthError, showToast]
   );
 
   const updateCategory = useCallback(
     async (id: string, name: string) => {
       try {
-        await updateCategoryInDB(id, name);
+        await updateCategoryInSheet(id, name, adminPasswordRef.current);
         setCategories((prev) =>
           prev.map((c) => (c.id === id ? { ...c, name: name.trim() } : c))
         );
         showToast('カテゴリーを更新しました', 'success');
       } catch (err) {
         console.error('Failed to update category:', err);
-        showToast('カテゴリー更新に失敗しました', 'error');
+        if (!handleAuthError(err)) {
+          showToast('カテゴリー更新に失敗しました', 'error');
+        }
       }
     },
-    [showToast]
+    [handleAuthError, showToast]
   );
 
   const deleteCategory = useCallback(
@@ -282,7 +298,7 @@ export const SeminarProvider: React.FC<{ children: React.ReactNode }> = ({ child
         return { success: false, error: errorMsg };
       }
       try {
-        await deleteCategoryFromDB(id);
+        await deleteCategoryFromSheet(id, adminPasswordRef.current);
         setCategories((prev) => prev.filter((c) => c.id !== id));
         if (activeFilterCategoryId === id) {
           setActiveFilterCategoryId('all');
@@ -291,19 +307,23 @@ export const SeminarProvider: React.FC<{ children: React.ReactNode }> = ({ child
         return { success: true };
       } catch (err) {
         console.error('Failed to delete category:', err);
-        showToast('カテゴリー削除に失敗しました', 'error');
+        if (!handleAuthError(err)) {
+          showToast('カテゴリー削除に失敗しました', 'error');
+        }
         return { success: false, error: '削除に失敗しました' };
       }
     },
-    [seminars, activeFilterCategoryId, showToast]
+    [seminars, activeFilterCategoryId, handleAuthError, showToast]
   );
 
   const loginAdmin = useCallback(
     (password: string): boolean => {
-      if (password === adminConfig.adminPasswordHash) {
+      const ok = verifyAdminPasswordSync(password);
+      if (ok) {
+        adminPasswordRef.current = password;
         setIsAdminLoggedIn(true);
         try {
-          sessionStorage.setItem('manabiba_admin_auth', 'true');
+          sessionStorage.setItem(ADMIN_SESSION_KEY, password);
         } catch {}
         showToast('管理者としてログインしました', 'success');
         return true;
@@ -311,13 +331,14 @@ export const SeminarProvider: React.FC<{ children: React.ReactNode }> = ({ child
       showToast('パスワードが正しくありません', 'error');
       return false;
     },
-    [adminConfig.adminPasswordHash, showToast]
+    [showToast]
   );
 
   const logoutAdmin = useCallback(() => {
+    adminPasswordRef.current = '';
     setIsAdminLoggedIn(false);
     try {
-      sessionStorage.removeItem('manabiba_admin_auth');
+      sessionStorage.removeItem(ADMIN_SESSION_KEY);
     } catch {}
     showToast('管理者からログアウトしました', 'info');
   }, [showToast]);

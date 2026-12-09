@@ -9,7 +9,7 @@ export const INITIAL_CATEGORIES: Category[] = [
 ];
 
 export const INITIAL_ADMIN_CONFIG: AdminConfig = {
-  adminPasswordHash: 'manabiba123', // 初期管理者パスワード
+  adminPasswordHash: '', // サーバー環境変数 ADMIN_PASSWORD で照合
   siteTitle: '福祉・教育AIまなびば',
   subTitle: 'セミナー予定共有掲示板',
   catchphrase: '福祉と教育の未来をひらく、やさしいAI活用',
